@@ -30,8 +30,10 @@ package legacypool
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -77,6 +79,9 @@ var (
 	// ErrTxPoolOverflow is returned if the transaction pool is full and can't accept
 	// another remote transaction.
 	ErrTxPoolOverflow = errors.New("txpool is full")
+
+	// ErrSenderDenied is returned if the sender is on this node's denylist.
+	ErrSenderDenied = errors.New("sender is denied by node policy")
 )
 
 var (
@@ -164,6 +169,8 @@ type Config struct {
 	GlobalQueue  uint64 // Maximum number of non-executable transaction slots for all accounts
 
 	Lifetime time.Duration // Maximum amount of time non-executable transaction are queued
+
+	SenderDenylist []common.Address // Senders whose transactions are never admitted
 }
 
 // DefaultConfig contains the default configurations for the transaction pool.
@@ -700,6 +707,15 @@ func (pool *LegacyPool) validateTxBasics(tx *types.Transaction, local bool) erro
 // validateTx checks whether a transaction is valid according to the consensus
 // rules and adheres to some heuristic limits of the local node (price and size).
 func (pool *LegacyPool) validateTx(tx *types.Transaction, local bool) error {
+	// Every admission path (RPC, gossip, reorg reinjection) goes through here.
+	from, err := types.Sender(pool.signer, tx)
+	if err != nil {
+		return txpool.ErrInvalidSender
+	}
+	if slices.Contains(pool.config.SenderDenylist, from) {
+		return fmt.Errorf("%w: %s", ErrSenderDenied, from)
+	}
+
 	opts := &txpool.ValidationOptionsWithState{
 		State: pool.currentState,
 		Rules: pool.chainconfig.Rules(

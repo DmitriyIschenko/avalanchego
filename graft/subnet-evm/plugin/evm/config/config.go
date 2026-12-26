@@ -116,6 +116,11 @@ type Config struct {
 	RegossipFrequency         Duration         `json:"regossip-frequency"`
 	PriorityRegossipAddresses []common.Address `json:"priority-regossip-addresses"`
 
+	// SenderDenylist lists senders whose transactions this node neither admits
+	// to its mempool nor includes in blocks it builds. It is local policy, not a
+	// consensus rule: blocks from other validators are verified as usual.
+	SenderDenylist []common.Address `json:"sender-denylist"`
+
 	// Log
 	LogLevel      string `json:"log-level"`
 	LogJSONFormat bool   `json:"log-json-format"`

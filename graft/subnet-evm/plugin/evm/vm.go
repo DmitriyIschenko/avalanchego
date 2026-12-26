@@ -376,6 +376,11 @@ func (vm *VM) Initialize(
 	// transactions to the p2p gossip on startup.
 	vm.ethConfig.TxPool.Journal = "" // disable journal
 
+	vm.ethConfig.TxPool.SenderDenylist = vm.config.SenderDenylist
+	vm.ethConfig.Miner.SenderDenylist = vm.config.SenderDenylist
+	// Always logged, so that a misspelled config key shows up as count=0.
+	log.Info("sender denylist", "count", len(vm.config.SenderDenylist), "addresses", vm.config.SenderDenylist)
+
 	vm.ethConfig.AllowUnfinalizedQueries = vm.config.AllowUnfinalizedQueries
 	vm.ethConfig.AllowUnprotectedTxs = vm.config.AllowUnprotectedTxs
 	vm.ethConfig.AllowUnprotectedTxHashes = vm.config.AllowUnprotectedTxHashes

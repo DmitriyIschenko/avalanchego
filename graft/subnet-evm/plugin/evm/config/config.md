@@ -169,6 +169,7 @@ Configuration is provided as a JSON object. All fields are optional unless other
 | `push-regossip-num-validators` | int | Number of validators to regossip to | `10` |
 | `push-regossip-num-peers` | int | Number of non-validator peers to regossip to | `0` |
 | `priority-regossip-addresses` | array | Addresses to prioritize for regossip | - |
+| `sender-denylist` | array | Senders whose transactions this node keeps out of its mempool and out of blocks it builds. Local policy only: blocks from other validators are still accepted. Set it on every validator | - |
 
 ### Timing Configuration
 

@@ -251,6 +251,12 @@ func (w *worker) commitNewWork(predicateContext *precompileconfig.PredicateConte
 	filter.OnlyPlainTxs, filter.OnlyBlobTxs = false, true
 	pendingBlobTxs := w.eth.TxPool().Pending(filter)
 
+	// The mempool already rejects these senders; this is a second barrier.
+	for _, addr := range w.config.SenderDenylist {
+		delete(pendingPlainTxs, addr)
+		delete(pendingBlobTxs, addr)
+	}
+
 	// Split the pending transactions into locals and remotes.
 	localPlainTxs, remotePlainTxs := make(map[common.Address][]*txpool.LazyTransaction), pendingPlainTxs
 	localBlobTxs, remoteBlobTxs := make(map[common.Address][]*txpool.LazyTransaction), pendingBlobTxs
