@@ -1,0 +1,282 @@
+// Copyright (C) 2019, Ava Labs, Inc. All rights reserved.
+// See the file LICENSE for licensing terms.
+
+// Package denylist checks the sender-denylist setting on a local network of
+// five validators and two read-only nodes. See docs/sender-denylist-research.md.
+package denylist
+
+import (
+	"math/big"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/ava-labs/libevm/common"
+	"github.com/ava-labs/libevm/core/types"
+
+	"github.com/ava-labs/avalanchego/graft/subnet-evm/plugin/evm"
+)
+
+// Block hashes computed by the client are only correct once the subnet-evm header
+// fields are registered.
+func TestMain(m *testing.M) {
+	evm.RegisterAllLibEVMExtras()
+	os.Exit(m.Run())
+}
+
+func TestSenderDenylistNetwork(t *testing.T) {
+	t.Run("young_chain", func(t *testing.T) {
+		t.Parallel()
+		scenarioYoungChain(newTestNet(t, "young_chain", patched))
+	})
+	for name, scenario := range map[string]func(*testNet){
+		"main":                       scenarioMain,
+		"one_validator_unpatched":    scenarioOneUnpatched,
+		"pending_all_stopped":        func(n *testNet) { scenarioPending(n, true) },
+		"pending_validators_stopped": func(n *testNet) { scenarioPending(n, false) },
+		"rolling_upgrade":            scenarioRolling,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			scenario(newTestNet(t, name, base))
+		})
+	}
+}
+
+// scenarioMain covers scenarios 1, 4 and 3, in that order, on one network.
+func scenarioMain(n *testNet) {
+	denylist := []common.Address{n.denied.addr}
+	if os.Getenv(emptyListEnv) != "" {
+		denylist = []common.Address{}
+	}
+
+	// Before the upgrade the denied account is an ordinary one.
+	n.fund()
+	n.mature()
+	before := n.waitMined(n.send(n.denied, n.recipient.addr, tokens(1)))
+	n.requireInSync(1, before)
+	nonce, balance := n.nonce(r1, n.denied.addr, "latest"), n.balance(r1, n.denied.addr)
+	n.require.Equal(uint64(1), nonce)
+
+	n.stop(allNodes()...)
+	for _, i := range validators() {
+		n.configure(i, patched, denylist)
+	}
+	n.start(allNodes()...)
+	for _, i := range allNodes() {
+		n.require.GreaterOrEqual(n.height(i), before, nodeName(i))
+		n.require.Zero(balance.Cmp(n.balance(i, n.denied.addr)), nodeName(i))
+		if i < numValidators {
+			n.requireDenylistLogged(i, len(denylist))
+		} else {
+			n.require.Empty(n.logLines(i, "sender denylist"), "%s must run the base plugin", nodeName(i))
+		}
+	}
+
+	start := n.height(r1)
+	sentAt := time.Now()
+	tx := n.send(n.denied, n.recipient.addr, tokens(10))
+	n.require.Equal("pending", n.poolState(r1, tx.Hash()))
+	counts, sent := n.driveFullRotation(start)
+	end := n.height(r1)
+	n.requireInSync(start, end)
+	n.requireNotIncluded(tx, start+1, end, nonce, balance)
+	n.requireBuilderLogs(start+1, end)
+	for _, hash := range sent {
+		for _, i := range allNodes() {
+			n.require.NotNil(n.receipt(i, hash), "allowed transaction on %s", nodeName(i))
+		}
+	}
+	n.requireRejectedBy(tx, validators()...)
+	n.logf("scenario 1: %d blocks after upgrade, built by V1..V5: %v; %d allowed txs mined; denied tx in none", end-start, counts, len(sent))
+
+	// How the read-only nodes see the transaction some time later.
+	n.require.Equal("pending", n.poolState(r1, tx.Hash()))
+	n.require.Equal(nonce+1, n.nonce(r1, n.denied.addr, "pending"))
+	n.logf("R1 after %s: tx %s, pending nonce %d, latest nonce %d", time.Since(sentAt).Round(time.Second),
+		n.poolState(r1, tx.Hash()), nonce+1, nonce)
+	n.logf("R2: tx %s", n.poolState(r2, tx.Hash()))
+	n.eventually("R1 gossips the transaction again", func() bool {
+		return len(n.refusals(0, tx)) >= 2
+	})
+	for _, i := range validators() {
+		for _, line := range n.refusals(i, tx) {
+			n.logf("%s log: %s", nodeName(i), line)
+		}
+	}
+
+	// Submitted directly, the same and a new transaction are both refused.
+	fresh := n.sign(n.denied, n.recipient.addr, tokens(2), nonce)
+	for _, i := range validators() {
+		for _, candidate := range []*types.Transaction{tx, fresh} {
+			err := n.submit(i, candidate)
+			n.require.ErrorContains(err, deniedBy, nodeName(i))
+		}
+	}
+	n.logf("direct RPC to V1..V5: refused with %q", n.submit(0, fresh))
+
+	// Scenario 4: the denylist concerns senders, not recipients.
+	n.waitMined(n.send(n.allowed, n.denied.addr, tokens(1)))
+	balance.Add(balance, tokens(1))
+	n.require.Zero(balance.Cmp(n.balance(r1, n.denied.addr)))
+	n.logf("scenario 4: transfer to the denied address mined")
+
+	// Scenario 3. R1 is not restarted and still holds the old transaction.
+	n.stop(validators()...)
+	for _, i := range validators() {
+		n.configure(i, patched, []common.Address{})
+	}
+	n.start(validators()...)
+	restarted, height := time.Now(), n.height(r1)
+	n.require.Equal("pending", n.poolState(r1, tx.Hash()))
+	n.eventually("old transaction is mined without being sent again", func() bool {
+		return n.receipt(r1, tx.Hash()) != nil
+	})
+	n.logf("scenario 3: old tx held by R1 mined without resubmission %s after validators became healthy, %d block(s) later",
+		time.Since(restarted).Round(time.Second), n.receipt(r1, tx.Hash()).BlockNumber.Uint64()-height)
+	last := n.waitMined(n.send(n.denied, n.recipient.addr, tokens(3)))
+	n.requireInSync(end, last)
+	n.logf("scenario 3: new tx mined after removal from the list")
+}
+
+func scenarioOneUnpatched(n *testNet) {
+	n.fund()
+	n.mature()
+	n.stop(allNodes()...)
+	for i := range numValidators - 1 {
+		n.configure(i, patched, []common.Address{n.denied.addr})
+	}
+	n.start(allNodes()...)
+
+	start := n.height(r1)
+	var waits []uint64
+	for range 10 {
+		from := n.height(r1)
+		tx := n.send(n.denied, n.recipient.addr, big.NewInt(1))
+		n.drive(func() bool { return n.receipt(r1, tx.Hash()) != nil })
+		included := n.receipt(r1, tx.Hash()).BlockNumber.Uint64()
+		n.require.Equal(numValidators-1, n.builder(included), "only V5 can include the transaction")
+		n.requireRejectedBy(tx, 0, 1, 2, 3)
+		waits = append(waits, included-from)
+	}
+	end := n.height(r1)
+	n.requireInSync(start, end)
+	n.requireBuilderLogs(start+1, end)
+	n.logf("scenario 2: blocks until inclusion %v, always built by V5; %d blocks, all 7 nodes agree", waits, end-start)
+}
+
+// scenarioPending keeps transactions pending by stopping four validators: the
+// remaining one has 20% of the weight, so no block can be accepted.
+func scenarioPending(n *testNet, stopReadOnly bool) {
+	n.fund()
+	n.mature()
+	n.stop(0, 1, 2, 3)
+	var (
+		start   = n.height(r1)
+		nonce   = n.nonce(r1, n.denied.addr, "latest")
+		balance = n.balance(r1, n.denied.addr)
+		// The allowed transaction is the control: it waits in the same way.
+		denied  = n.send(n.denied, n.recipient.addr, tokens(10))
+		allowed = n.send(n.allowed, n.recipient.addr, tokens(10))
+		txs     = []*types.Transaction{denied, allowed}
+	)
+	for _, tx := range txs {
+		n.eventually("V5 receives the transaction", func() bool {
+			return n.poolState(4, tx.Hash()) == "pending" || len(n.logLines(4, tx.Hash().TerminalString())) > 0 || len(n.logLines(4, tx.Hash().Hex())) > 0
+		})
+	}
+	// Longer than all six 5s proposer windows, so V5 had its turn to propose.
+	time.Sleep(35 * time.Second)
+	n.require.Equal(start, n.height(r1))
+	for _, tx := range txs {
+		n.require.Equal("pending", n.poolState(r1, tx.Hash()))
+	}
+	n.logf("scenario 5: after 35s without quorum both txs pending on R1, on V5: denied %s, allowed %s, height still %d",
+		n.poolState(4, denied.Hash()), n.poolState(4, allowed.Hash()), start)
+
+	toStart := validators()
+	if stopReadOnly {
+		n.stop(4, r1, r2)
+		toStart = allNodes()
+	} else {
+		n.stop(4)
+	}
+	for _, i := range validators() {
+		n.configure(i, patched, []common.Address{n.denied.addr})
+	}
+	n.start(toStart...)
+	n.logf("scenario 5: after restart R1 reports denied tx %s, allowed tx %s", n.poolState(r1, denied.Hash()), n.poolState(r1, allowed.Hash()))
+
+	if stopReadOnly {
+		// Mempools are not persisted, so both transactions are gone.
+		for _, tx := range txs {
+			n.require.Equal("unknown", n.poolState(r1, tx.Hash()))
+		}
+	} else {
+		n.require.Equal("pending", n.poolState(r1, denied.Hash()))
+		n.waitMined(allowed)
+		n.requireRejectedBy(denied, validators()...)
+		n.logf("scenario 5: control tx mined from R1's mempool; V1..V5 refused the denied one")
+	}
+	counts, _ := n.driveFullRotation(start)
+	end := n.height(r1)
+	n.requireInSync(start, end)
+	n.requireNotIncluded(denied, start+1, end, nonce, balance)
+	n.logf("scenario 5: %d blocks, built by V1..V5: %v; denied tx in none, now %s on R1", end-start, counts, n.poolState(r1, denied.Hash()))
+}
+
+func scenarioRolling(n *testNet) {
+	n.fund()
+	n.mature()
+	start := n.height(r1)
+	for i := range numValidators {
+		n.stop(i)
+		n.configure(i, patched, []common.Address{n.denied.addr})
+		n.start(i)
+		n.requireDenylistLogged(i, 1)
+
+		var (
+			from    = n.height(r1)
+			nonce   = n.nonce(r1, n.denied.addr, "latest")
+			balance = n.balance(r1, n.denied.addr)
+			tx      = n.send(n.denied, n.recipient.addr, big.NewInt(1))
+		)
+		if i < numValidators-1 {
+			n.drive(func() bool { return n.receipt(r1, tx.Hash()) != nil })
+			included := n.receipt(r1, tx.Hash()).BlockNumber.Uint64()
+			n.require.Greater(n.builder(included), i, "included by a patched validator")
+			n.logf("scenario 6: %d patched: included after %d block(s), built by %s", i+1, included-from, nodeName(n.builder(included)))
+			continue
+		}
+		counts, _ := n.driveFullRotation(from)
+		end := n.height(r1)
+		n.requireNotIncluded(tx, from+1, end, nonce, balance)
+		n.requireRejectedBy(tx, validators()...)
+		n.requireInSync(start, end)
+		n.logf("scenario 6: 5 patched: not included in %d blocks, built by V1..V5: %v", end-from, counts)
+	}
+}
+
+// scenarioYoungChain shows a limit of the setting. Every validator is patched
+// from the first block, but the chain is so new that the P-Chain height in its
+// last block predates its validators. R1 may then build a block itself.
+func scenarioYoungChain(n *testNet) {
+	n.fund()
+	head := n.height(r1)
+	n.require.Zero(n.proposerSetSize(head), "the chain is not young anymore")
+	tx := n.send(n.denied, n.recipient.addr, tokens(1))
+	included := n.waitMined(tx)
+	n.require.Equal(r1, n.builder(included))
+	n.requireInSync(1, included)
+	n.logf("young chain: all validators patched, denied tx mined in block %d built by %s", included, nodeName(n.builder(included)))
+
+	// Once the proposer set is known, the same submission no longer works.
+	n.mature()
+	from, nonce, balance := n.height(r1), n.nonce(r1, n.denied.addr, "latest"), n.balance(r1, n.denied.addr)
+	tx = n.send(n.denied, n.recipient.addr, tokens(1))
+	counts, _ := n.driveFullRotation(from)
+	end := n.height(r1)
+	n.requireNotIncluded(tx, from+1, end, nonce, balance)
+	n.requireRejectedBy(tx, validators()...)
+	n.logf("mature chain: denied tx in none of %d blocks, built by V1..V5: %v", end-from, counts)
+}

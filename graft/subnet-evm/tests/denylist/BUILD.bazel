@@ -1,0 +1,29 @@
+load("//.bazel:defs.bzl", "graft_go_test")
+
+graft_go_test(
+    name = "denylist_test",
+    srcs = [
+        "denylist_test.go",
+        "network_test.go",
+    ],
+    tags = ["manual"],  # keep
+    deps = [
+        "//chains",
+        "//config",
+        "//graft/evm/rpc",
+        "//graft/subnet-evm/ethclient",
+        "//graft/subnet-evm/plugin/evm",
+        "//ids",
+        "//tests",
+        "//tests/fixture/tmpnet",
+        "//utils/logging",
+        "//vms/platformvm",
+        "//vms/platformvm/api",
+        "@com_github_ava_labs_libevm//:libevm",
+        "@com_github_ava_labs_libevm//common",
+        "@com_github_ava_labs_libevm//common/hexutil",
+        "@com_github_ava_labs_libevm//core/types",
+        "@com_github_ava_labs_libevm//crypto",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -43,6 +43,7 @@ graft_go_test(
         "legacypool2_test.go",
         "legacypool_test.go",
         "list_test.go",
+        "sender_denylist_bench_test.go",
     ],
     embed = [":legacypool"],
     deps = [
