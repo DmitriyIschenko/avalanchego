@@ -6,8 +6,10 @@
 package denylist
 
 import (
+	"fmt"
 	"math/big"
 	"os"
+	"regexp"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/ava-labs/libevm/core/types"
 
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/plugin/evm"
+	"github.com/ava-labs/avalanchego/ids"
 )
 
 // Block hashes computed by the client are only correct once the subnet-evm header
@@ -30,11 +33,13 @@ func TestSenderDenylistNetwork(t *testing.T) {
 		scenarioYoungChain(newTestNet(t, "young_chain", patched))
 	})
 	for name, scenario := range map[string]func(*testNet){
-		"main":                       scenarioMain,
-		"one_validator_unpatched":    scenarioOneUnpatched,
-		"pending_all_stopped":        func(n *testNet) { scenarioPending(n, true) },
-		"pending_validators_stopped": func(n *testNet) { scenarioPending(n, false) },
-		"rolling_upgrade":            scenarioRolling,
+		"main":                        scenarioMain,
+		"one_validator_unpatched":     scenarioOneUnpatched,
+		"pending_all_stopped":         func(n *testNet) { scenarioPending(n, true) },
+		"pending_validators_stopped":  func(n *testNet) { scenarioPending(n, false) },
+		"inflight_all_stopped":        func(n *testNet) { scenarioInflightBlock(n, true) },
+		"inflight_validators_stopped": func(n *testNet) { scenarioInflightBlock(n, false) },
+		"rolling_upgrade":             scenarioRolling,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -165,12 +170,12 @@ func scenarioOneUnpatched(n *testNet) {
 	n.logf("scenario 2: blocks until inclusion %v, always built by V5; %d blocks, all 7 nodes agree", waits, end-start)
 }
 
-// scenarioPending keeps transactions pending by stopping four validators: the
-// remaining one has 20% of the weight, so no block can be accepted.
+// scenarioPending submits transactions to R1 while no validator is running, so
+// they can only wait in its mempool.
 func scenarioPending(n *testNet, stopReadOnly bool) {
 	n.fund()
 	n.mature()
-	n.stop(0, 1, 2, 3)
+	n.stop(validators()...)
 	var (
 		start   = n.height(r1)
 		nonce   = n.nonce(r1, n.denied.addr, "latest")
@@ -181,25 +186,13 @@ func scenarioPending(n *testNet, stopReadOnly bool) {
 		txs     = []*types.Transaction{denied, allowed}
 	)
 	for _, tx := range txs {
-		n.eventually("V5 receives the transaction", func() bool {
-			return n.poolState(4, tx.Hash()) == "pending" || len(n.logLines(4, tx.Hash().TerminalString())) > 0 || len(n.logLines(4, tx.Hash().Hex())) > 0
-		})
-	}
-	// Longer than all six 5s proposer windows, so V5 had its turn to propose.
-	time.Sleep(35 * time.Second)
-	n.require.Equal(start, n.height(r1))
-	for _, tx := range txs {
 		n.require.Equal("pending", n.poolState(r1, tx.Hash()))
 	}
-	n.logf("scenario 5: after 35s without quorum both txs pending on R1, on V5: denied %s, allowed %s, height still %d",
-		n.poolState(4, denied.Hash()), n.poolState(4, allowed.Hash()), start)
 
 	toStart := validators()
 	if stopReadOnly {
-		n.stop(4, r1, r2)
+		n.stop(r1, r2)
 		toStart = allNodes()
-	} else {
-		n.stop(4)
 	}
 	for _, i := range validators() {
 		n.configure(i, patched, []common.Address{n.denied.addr})
@@ -224,6 +217,68 @@ func scenarioPending(n *testNet, stopReadOnly bool) {
 	n.requireNotIncluded(denied, start+1, end, nonce, balance)
 	n.logf("scenario 5: %d blocks, built by V1..V5: %v; denied tx in none, now %s on R1", end-start, counts, n.poolState(r1, denied.Hash()))
 }
+
+// scenarioInflightBlock leaves V5 running without a quorum until it has put the
+// denied transaction into a block that cannot be accepted. If R1 keeps running
+// while every validator is upgraded, it still holds that block and the patched
+// validators accept it, because the setting does not affect verification.
+func scenarioInflightBlock(n *testNet, stopReadOnly bool) {
+	n.fund()
+	n.mature()
+	n.stop(0, 1, 2, 3)
+	var (
+		start   = n.height(r1)
+		nonce   = n.nonce(r1, n.denied.addr, "latest")
+		balance = n.balance(r1, n.denied.addr)
+	)
+	tx := n.send(n.denied, n.recipient.addr, tokens(10))
+	built := func() []string {
+		return n.logLines(4, "proposervm", "built block", fmt.Sprintf(`"height": %d,`, start+1))
+	}
+	n.eventually("V5 builds a block without a quorum", func() bool { return len(built()) > 0 })
+	n.eventually("R1 moves the transaction from its mempool to the processing block", func() bool {
+		return n.poolState(r1, tx.Hash()) != "pending"
+	})
+	n.require.Equal(start, n.height(r1), "the block must not be accepted")
+	inner := innerIDRegexp.FindStringSubmatch(built()[0])
+	n.require.Len(inner, 2)
+	n.logf("inflight: V5 built block %d (%s), not accepted; tx on R1: %s", start+1, inner[1], n.poolState(r1, tx.Hash()))
+
+	toStart := validators()
+	n.stop(4)
+	if stopReadOnly {
+		n.stop(r1, r2)
+		toStart = allNodes()
+	}
+	for _, i := range validators() {
+		n.configure(i, patched, []common.Address{n.denied.addr})
+	}
+	n.start(toStart...)
+	for _, i := range validators() {
+		n.requireDenylistLogged(i, 1)
+	}
+
+	if stopReadOnly {
+		counts, _ := n.driveFullRotation(start)
+		end := n.height(r1)
+		n.requireInSync(start, end)
+		n.requireNotIncluded(tx, start+1, end, nonce, balance)
+		n.logf("inflight: all nodes were stopped; denied tx in none of %d blocks, built by V1..V5: %v; now %s on R1",
+			end-start, counts, n.poolState(r1, tx.Hash()))
+		return
+	}
+	n.drive(func() bool { return n.height(r1) >= start+minBlocks })
+	n.requireInSync(start, n.height(r1))
+	for _, i := range allNodes() {
+		receipt := n.receipt(i, tx.Hash())
+		n.require.NotNil(receipt, "%s: the block built before the upgrade was not accepted", nodeName(i))
+		n.require.Equal(start+1, receipt.BlockNumber.Uint64())
+	}
+	n.require.Equal(inner[1], ids.ID(n.header(r1, start+1).Hash()).String())
+	n.logf("inflight: R1 kept running; DENIED TX MINED on all nodes in block %d, the one V5 built before the upgrade", start+1)
+}
+
+var innerIDRegexp = regexp.MustCompile(`"innerBlkID": "(\w+)"`)
 
 func scenarioRolling(n *testNet) {
 	n.fund()

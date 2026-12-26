@@ -313,7 +313,9 @@ func (n *testNet) stop(indices ...int) {
 	}
 }
 
-// stopAll is the cleanup. It only signals processes this test started.
+// stopAll is the cleanup. It only signals processes this test started. The
+// signal is repeated because a node that is still starting may not have finished
+// writing the file that holds its PID, and tmpnet then takes it for stopped.
 func (n *testNet) stopAll() {
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -321,16 +323,18 @@ func (n *testNet) stopAll() {
 		if len(node.DataDir) == 0 {
 			continue
 		}
-		if err := node.InitiateStop(ctx); err != nil {
-			n.t.Logf("stopping %s: %v", node.NodeID, err)
-		}
-	}
-	for _, node := range n.nodes {
-		if len(node.DataDir) == 0 {
-			continue
-		}
-		if err := node.WaitForStopped(ctx); err != nil {
-			n.t.Errorf("node %s did not stop: %v", node.NodeID, err)
+		contextFile := filepath.Join(node.DataDir, config.DefaultProcessContextFilename)
+		for {
+			node.URI = "" // do not request metrics from a node that may be gone
+			err := node.InitiateStop(ctx)
+			if _, statErr := os.Stat(contextFile); err == nil && errors.Is(statErr, os.ErrNotExist) {
+				break
+			}
+			if ctx.Err() != nil {
+				n.t.Errorf("node %s did not stop: %v", node.NodeID, err)
+				break
+			}
+			time.Sleep(pollInterval)
 		}
 	}
 }
