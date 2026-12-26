@@ -117,7 +117,8 @@ func validators() []int { return []int{0, 1, 2, 3, 4} }
 func allNodes() []int   { return []int{0, 1, 2, 3, 4, r1, r2} }
 
 // newTestNet boots the network with the base plugin on the read-only nodes and
-// the given plugin on the validators. A patched validator denies n.denied.
+// the given plugin on the validators. A patched validator denies n.denied. In
+// that case genesis funds n.denied, so that it can send the first transaction.
 func newTestNet(t *testing.T, name, plugin string) *testNet {
 	buildDir := os.Getenv(buildDirEnv)
 	if buildDir == "" {
@@ -137,6 +138,10 @@ func newTestNet(t *testing.T, name, plugin string) *testNet {
 		allowed:   newAccount(t),
 		recipient: newAccount(t),
 	}
+	deniedBalance := new(big.Int)
+	if plugin == patched {
+		deniedBalance = tokens(100)
+	}
 	genesis := fmt.Sprintf(`{
 		"config": {
 			"chainId": %d,
@@ -148,9 +153,9 @@ func newTestNet(t *testing.T, name, plugin string) *testNet {
 			},
 			"warpConfig": {"blockTimestamp": 1607144400}
 		},
-		"alloc": {"%s": {"balance": "0x52B7D2DCC80CD2E4000000"}},
+		"alloc": {"%s": {"balance": "0x52B7D2DCC80CD2E4000000"}, "%s": {"balance": "%#x"}},
 		"timestamp": "0x5FCB13D0", "gasLimit": "0x1312D00", "difficulty": "0x0"
-	}`, chainID, n.funder.addr.Hex())
+	}`, chainID, n.funder.addr.Hex(), n.denied.addr.Hex(), deniedBalance)
 
 	validatorIDs := make([]ids.NodeID, numValidators)
 	for i := range validatorIDs {

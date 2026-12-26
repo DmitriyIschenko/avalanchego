@@ -313,18 +313,18 @@ func scenarioRolling(n *testNet) {
 }
 
 // scenarioYoungChain shows a limit of the setting. Every validator is patched
-// from the first block, but the chain is so new that the P-Chain height in its
-// last block predates its validators. R1 may then build a block itself.
+// from the start, but the parent of the first block is genesis, which names no
+// proposer. Any node may build on it. Only R1 has a transaction, so R1 does.
 func scenarioYoungChain(n *testNet) {
-	n.fund()
-	head := n.height(r1)
-	n.require.Zero(n.proposerSetSize(head), "the chain is not young anymore")
+	n.require.Zero(n.height(r1))
 	tx := n.send(n.denied, n.recipient.addr, tokens(1))
 	included := n.waitMined(tx)
+	n.require.Equal(uint64(1), included)
 	n.require.Equal(r1, n.builder(included))
 	n.requireInSync(1, included)
 	n.logf("young chain: all validators patched, denied tx mined in block %d built by %s", included, nodeName(n.builder(included)))
 
+	n.waitMined(n.send(n.funder, n.allowed.addr, tokens(100)))
 	// Once the proposer set is known, the same submission no longer works.
 	n.mature()
 	from, nonce, balance := n.height(r1), n.nonce(r1, n.denied.addr, "latest"), n.balance(r1, n.denied.addr)
