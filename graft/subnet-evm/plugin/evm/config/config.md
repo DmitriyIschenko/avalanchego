@@ -170,6 +170,8 @@ Configuration is provided as a JSON object. All fields are optional unless other
 | `push-regossip-num-peers` | int | Number of non-validator peers to regossip to | `0` |
 | `priority-regossip-addresses` | array | Addresses to prioritize for regossip | - |
 | `sender-denylist` | array | Senders whose transactions this node keeps out of its mempool and out of blocks it builds. Local policy only: blocks from other validators are still accepted. Set it on every validator | - |
+| `sender-denylist-url` | string | URL polled every 5 seconds for further senders to deny, in addition to `sender-denylist`. While it is unreachable the last list received stays in force, also across restarts. See `docs/sender-denylist-service.md` in the repository root | - |
+| `sender-denylist-token-file` | string | File with the bearer token sent to `sender-denylist-url`. It is read on every request, so the token can be replaced without a restart | - |
 
 ### Timing Configuration
 

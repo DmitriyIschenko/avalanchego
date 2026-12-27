@@ -6,7 +6,11 @@ package evm
 import (
 	"encoding/json"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ava-labs/libevm/common"
 	"github.com/ava-labs/libevm/core/types"
@@ -58,20 +62,32 @@ func TestSenderDenylistMempool(t *testing.T) {
 	require.Equal(t, allowed.Hash(), txs[0].Hash())
 }
 
-// The builder skips a denied sender even if its transaction is in the pool.
-func TestSenderDenylistBuilder(t *testing.T) {
-	vm := newDenylistVM(t, "")
-	denied, allowed := denylistTx(t, vm, 0, 0), denylistTx(t, vm, 1, 0)
-	for _, err := range vm.txPool.AddRemotesSync([]*types.Transaction{denied, allowed}) {
-		require.NoError(t, err)
-	}
-	vm.ethConfig.Miner.SenderDenylist = []common.Address{testEthAddrs[0]}
+// A sender denied while its transaction is already in the pool. The transaction
+// is left out of blocks and does not make the builder retry forever.
+func TestSenderDenylistServiceUpdate(t *testing.T) {
+	var body atomic.Value
+	body.Store(`{"addresses":[]}`)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	defer service.Close()
+	vm := newDenylistVM(t, `{"sender-denylist-url":"`+service.URL+`"}`)
 
+	denied, allowed := denylistTx(t, vm, 0, 0), denylistTx(t, vm, 1, 0)
+	require.NoError(t, vm.txPool.AddRemotesSync([]*types.Transaction{denied})[0])
+	require.True(t, vm.builder.needToBuild())
+
+	body.Store(`{"addresses":["` + testEthAddrs[0].Hex() + `"]}`)
+	require.Eventually(t, func() bool { return !vm.builder.needToBuild() }, 15*time.Second, 50*time.Millisecond)
+	require.True(t, vm.txPool.Has(denied.Hash()))
+	errs := vm.txPool.AddRemotesSync([]*types.Transaction{denylistTx(t, vm, 0, 1)})
+	require.ErrorIs(t, errs[0], legacypool.ErrSenderDenied)
+
+	require.NoError(t, vm.txPool.AddRemotesSync([]*types.Transaction{allowed})[0])
 	issueAndAccept(t, vm)
 	txs := vm.blockChain.GetBlockByNumber(1).Transactions()
 	require.Len(t, txs, 1)
 	require.Equal(t, allowed.Hash(), txs[0].Hash())
-	require.True(t, vm.txPool.Has(denied.Hash()))
 }
 
 // Consensus is unchanged: a block built by an unpatched validator is accepted.

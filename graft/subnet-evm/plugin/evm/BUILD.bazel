@@ -54,6 +54,7 @@ go_library(
         "//graft/subnet-evm/consensus/dummy",
         "//graft/subnet-evm/core",
         "//graft/subnet-evm/core/txpool",
+        "//graft/subnet-evm/denylist",
         "//graft/subnet-evm/eth",
         "//graft/subnet-evm/eth/ethconfig",
         "//graft/subnet-evm/miner",

@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//.bazel:defs.bzl", "graft_go_test")
+
+package(default_visibility = [
+    "//graft/subnet-evm:__subpackages__",
+    "//graft/subnet-evm:external_consumers",
+])
+
+go_library(
+    name = "denylist",
+    srcs = ["denylist.go"],
+    importpath = "github.com/ava-labs/avalanchego/graft/subnet-evm/denylist",
+    deps = [
+        "//utils/perms",
+        "@com_github_ava_labs_libevm//common",
+        "@com_github_ava_labs_libevm//log",
+    ],
+)
+
+graft_go_test(
+    name = "denylist_test",
+    srcs = ["denylist_test.go"],
+    embed = [":denylist"],
+    deps = [
+        "@com_github_ava_labs_libevm//common",
+        "@com_github_stretchr_testify//require",
+    ],
+)

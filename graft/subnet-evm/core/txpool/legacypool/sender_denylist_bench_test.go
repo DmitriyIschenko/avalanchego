@@ -12,6 +12,8 @@ import (
 	"github.com/ava-labs/libevm/common"
 	"github.com/ava-labs/libevm/core/types"
 	"github.com/ava-labs/libevm/crypto"
+
+	"github.com/ava-labs/avalanchego/graft/subnet-evm/denylist"
 )
 
 var denylistSizes = []int{0, 1, 100, 10_000}
@@ -26,13 +28,13 @@ func denylistOf(n int) []common.Address {
 }
 
 // BenchmarkSenderDenylistAdd measures full admission of an allowed sender's
-// transaction, including signature recovery. The denylist is scanned to the end.
+// transaction, including signature recovery.
 func BenchmarkSenderDenylistAdd(b *testing.B) {
 	for _, size := range denylistSizes {
 		b.Run(fmt.Sprintf("denylist=%d", size), func(b *testing.B) {
 			pool, _ := setupPool()
 			defer pool.Close()
-			pool.config.SenderDenylist = denylistOf(size)
+			pool.config.SenderDenylist = denylist.New(denylistOf(size))
 			// Large enough that no transaction is evicted during the run.
 			pool.config.GlobalSlots, pool.config.GlobalQueue = 1<<30, 1<<30
 			pool.config.AccountSlots, pool.config.AccountQueue = 1<<30, 1<<30
@@ -67,7 +69,7 @@ func BenchmarkSenderDenylistValidate(b *testing.B) {
 		b.Run(fmt.Sprintf("denylist=%d", size), func(b *testing.B) {
 			pool, key := setupPool()
 			defer pool.Close()
-			pool.config.SenderDenylist = denylistOf(size)
+			pool.config.SenderDenylist = denylist.New(denylistOf(size))
 			testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), new(big.Int).Lsh(big.NewInt(1), 100))
 			tx := transaction(0, 100_000, key)
 			b.ReportAllocs()

@@ -50,8 +50,6 @@ type Backend interface {
 type Config struct {
 	Etherbase                    common.Address `toml:",omitempty"` // Public address for block mining rewards
 	TestOnlyAllowDuplicateBlocks bool           // Allow mining of duplicate blocks (used in tests only)
-
-	SenderDenylist []common.Address `toml:",omitempty"` // Senders whose transactions are left out of built blocks
 }
 
 type Miner struct {

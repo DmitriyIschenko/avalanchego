@@ -120,6 +120,10 @@ type Config struct {
 	// to its mempool nor includes in blocks it builds. It is local policy, not a
 	// consensus rule: blocks from other validators are verified as usual.
 	SenderDenylist []common.Address `json:"sender-denylist"`
+	// SenderDenylistURL is polled for further denied senders. The token is kept
+	// in a file because this config is logged at startup.
+	SenderDenylistURL       string `json:"sender-denylist-url"`
+	SenderDenylistTokenFile string `json:"sender-denylist-token-file"`
 
 	// Log
 	LogLevel      string `json:"log-level"`

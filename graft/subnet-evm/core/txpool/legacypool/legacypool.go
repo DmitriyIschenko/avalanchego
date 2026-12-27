@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -43,6 +42,7 @@ import (
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/commontype"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/core"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/core/txpool"
+	"github.com/ava-labs/avalanchego/graft/subnet-evm/denylist"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/params"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/plugin/evm/customheader"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/precompile/contracts/feemanager"
@@ -170,7 +170,7 @@ type Config struct {
 
 	Lifetime time.Duration // Maximum amount of time non-executable transaction are queued
 
-	SenderDenylist []common.Address // Senders whose transactions are never admitted
+	SenderDenylist *denylist.List `toml:"-"` // Senders whose transactions are neither admitted nor offered to the miner
 }
 
 // DefaultConfig contains the default configurations for the transaction pool.
@@ -610,6 +610,11 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) map[common.Address]
 
 	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pool.pending))
 	for addr, list := range pool.pending {
+		// Transactions admitted before their sender was denied. They must not
+		// count as pending either, or the block builder keeps retrying.
+		if pool.config.SenderDenylist.Contains(addr) {
+			continue
+		}
 		txs := list.Flatten()
 
 		// If the miner requests tip enforcement, cap the lists now
@@ -712,7 +717,7 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction, local bool) error {
 	if err != nil {
 		return txpool.ErrInvalidSender
 	}
-	if slices.Contains(pool.config.SenderDenylist, from) {
+	if pool.config.SenderDenylist.Contains(from) {
 		return fmt.Errorf("%w: %s", ErrSenderDenied, from)
 	}
 
