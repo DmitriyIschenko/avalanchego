@@ -49,6 +49,9 @@ const (
 	// emptyListEnv makes the main scenario run with an empty denylist. The
 	// scenario must then fail, which shows that it can detect inclusion.
 	emptyListEnv = "DENYLIST_EMPTY_LIST"
+	// serviceEnv makes validators get the list from denylist-service, which is
+	// then expected in the build directory, instead of from their chain config.
+	serviceEnv = "DENYLIST_SERVICE"
 
 	base    = "base"
 	patched = "patched"
@@ -97,6 +100,7 @@ type testNet struct {
 	nodes    []*tmpnet.Node
 	logStart map[int]int64
 	pids     map[int]int
+	service  *service // nil if the list is in the chain config
 
 	funder, denied, allowed, recipient account
 }
@@ -137,6 +141,9 @@ func newTestNet(t *testing.T, name, plugin string) *testNet {
 		denied:    newAccount(t),
 		allowed:   newAccount(t),
 		recipient: newAccount(t),
+	}
+	if os.Getenv(serviceEnv) != "" {
+		n.service = newService(t, buildDir)
 	}
 	deniedBalance := new(big.Int)
 	if plugin == patched {
@@ -237,7 +244,13 @@ func (n *testNet) configure(i int, plugin string, denylist []common.Address) {
 	if i < numValidators {
 		cfg["feeRecipient"] = feeRecipient(i).Hex()
 	}
-	if denylist != nil {
+	switch {
+	case denylist == nil:
+	case n.service != nil:
+		n.service.set(denylist...)
+		cfg["sender-denylist-url"] = n.service.url()
+		cfg["sender-denylist-token-file"] = n.service.tokenFile(i)
+	default:
 		cfg["sender-denylist"] = denylist
 	}
 	cfgBytes, err := json.Marshal(cfg)

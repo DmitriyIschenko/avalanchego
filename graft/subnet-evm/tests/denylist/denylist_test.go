@@ -32,7 +32,7 @@ func TestSenderDenylistNetwork(t *testing.T) {
 		t.Parallel()
 		scenarioYoungChain(newTestNet(t, "young_chain", patched))
 	})
-	for name, scenario := range map[string]func(*testNet){
+	scenarios := map[string]func(*testNet){
 		"main":                        scenarioMain,
 		"one_validator_unpatched":     scenarioOneUnpatched,
 		"pending_all_stopped":         func(n *testNet) { scenarioPending(n, true) },
@@ -40,7 +40,11 @@ func TestSenderDenylistNetwork(t *testing.T) {
 		"inflight_all_stopped":        func(n *testNet) { scenarioInflightBlock(n, true) },
 		"inflight_validators_stopped": func(n *testNet) { scenarioInflightBlock(n, false) },
 		"rolling_upgrade":             scenarioRolling,
-	} {
+	}
+	if os.Getenv(serviceEnv) != "" {
+		scenarios["service"] = scenarioService
+	}
+	for name, scenario := range scenarios {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			scenario(newTestNet(t, name, base))

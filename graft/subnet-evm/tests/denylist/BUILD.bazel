@@ -5,6 +5,7 @@ graft_go_test(
     srcs = [
         "denylist_test.go",
         "network_test.go",
+        "service_test.go",
     ],
     tags = ["manual"],  # keep
     deps = [
