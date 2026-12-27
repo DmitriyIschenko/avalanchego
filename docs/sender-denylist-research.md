@@ -3,6 +3,8 @@
 A check of a local node setting on a network of five validators (V1–V5) and two read-only nodes (R1, R2).
 Base: `v1.15.4`. Runs were made on 2026-12-26 and 2026-12-27.
 
+This report describes the first version, with the list in the chain config (commit `31768cb9b`). Since then the list can also come from a service, the filter in the miner has moved into the mempool, and the linear search is a map lookup. See [sender-denylist-service.md](sender-denylist-service.md).
+
 ## 1. Summary
 
 The setting works if all of these conditions hold:
