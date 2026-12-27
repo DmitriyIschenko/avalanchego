@@ -9,17 +9,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ava-labs/libevm/common"
 	"github.com/ava-labs/libevm/core/types"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ava-labs/avalanchego/graft/subnet-evm/plugin/evm"
 )
 
 // service runs the denylist-service binary for one network.
@@ -44,6 +48,8 @@ func newService(t *testing.T, buildDir string) *service {
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "nodes.tokens"), tokens.Bytes(), 0o600))
 	admin := fmt.Sprintf("test %x\n", sha256.Sum256([]byte("admin-secret")))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "admins.tokens"), []byte(admin), 0o600))
+	require.NoError(t, trustedCA.issue(s.dir, "127.0.0.1"))
+	require.NoError(t, wrapPlugin(s.pluginDir(), filepath.Join(buildDir, patched, evm.ID.String())))
 	t.Cleanup(s.stop)
 	s.start()
 	return s
@@ -56,11 +62,13 @@ func freeAddress(t *testing.T) string {
 	return l.Addr().String()
 }
 
-func (s *service) url() string            { return "http://" + s.nodeListen + "/v1/denylist" }
+func (s *service) url() string            { return "https://" + s.nodeListen + "/v1/denylist" }
 func (s *service) tokenFile(i int) string { return filepath.Join(s.dir, nodeName(i)+".token") }
+func (s *service) pluginDir() string      { return filepath.Join(s.dir, "plugins") }
 
 func (s *service) start() {
-	s.cmd = exec.Command(s.binary, "-init", "-listen", s.nodeListen, "-admin-listen", s.adminListen)
+	s.cmd = exec.Command(s.binary, "-init", "-listen", s.nodeListen, "-admin-listen", s.adminListen,
+		"-tls-cert", "tls.crt", "-tls-key", "tls.key")
 	s.cmd.Dir = s.dir
 	s.cmd.Stderr = os.Stderr
 	require.NoError(s.t, s.cmd.Start())
@@ -82,15 +90,21 @@ func (s *service) stop() {
 	s.cmd = nil
 }
 
-func (s *service) admin(method, path string, out any) {
+func (s *service) admin(method, path string, in, out any) {
 	s.t.Helper()
-	req, err := http.NewRequest(method, "http://"+s.adminListen+path, nil)
+	var body []byte
+	if in != nil {
+		var err error
+		body, err = json.Marshal(in)
+		require.NoError(s.t, err)
+	}
+	req, err := http.NewRequest(method, "http://"+s.adminListen+path, bytes.NewReader(body))
 	require.NoError(s.t, err)
 	req.Header.Set("Authorization", "Bearer admin-secret")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(s.t, err)
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err = io.ReadAll(resp.Body)
 	require.NoError(s.t, err)
 	require.Less(s.t, resp.StatusCode, 300, string(body))
 	if out != nil {
@@ -98,44 +112,53 @@ func (s *service) admin(method, path string, out any) {
 	}
 }
 
-// set makes the list equal to addrs through the CRUD API.
+// set makes the list equal to addrs. Additions are sent as one batch before the
+// removals, so that a node never sees a list without a retained address.
 func (s *service) set(addrs ...common.Address) {
 	s.t.Helper()
 	var current []struct {
 		Address common.Address `json:"address"`
 	}
-	s.admin(http.MethodGet, "/v1/addresses", &current)
+	s.admin(http.MethodGet, "/v1/addresses", nil, &current)
 	want := map[common.Address]bool{}
 	for _, a := range addrs {
 		want[a] = true
 	}
+	var extra []common.Address
 	for _, e := range current {
 		if want[e.Address] {
 			delete(want, e.Address)
 		} else {
-			s.admin(http.MethodDelete, "/v1/addresses/"+e.Address.Hex(), nil)
+			extra = append(extra, e.Address)
 		}
 	}
-	for a := range want {
-		s.admin(http.MethodPut, "/v1/addresses/"+a.Hex(), nil)
+	if len(want) > 0 {
+		add := slices.Collect(maps.Keys(want))
+		s.admin(http.MethodPost, "/v1/addresses", map[string]any{"addresses": add}, nil)
 	}
+	for _, a := range extra {
+		s.admin(http.MethodDelete, "/v1/addresses/"+a.Hex(), nil, nil)
+	}
+}
+
+type nodeStatus struct {
+	LastSeen *time.Time `json:"lastSeen"`
+	Current  bool       `json:"current"`
+}
+
+func (s *service) nodes() []nodeStatus {
+	s.t.Helper()
+	var out struct {
+		Nodes []nodeStatus `json:"nodes"`
+	}
+	s.admin(http.MethodGet, "/v1/nodes", nil, &out)
+	require.Len(s.t, out.Nodes, numValidators)
+	return out.Nodes
 }
 
 // allCurrent reports whether every validator has confirmed the current list.
 func (s *service) allCurrent() bool {
-	var out struct {
-		Nodes []struct {
-			Current bool `json:"current"`
-		} `json:"nodes"`
-	}
-	s.admin(http.MethodGet, "/v1/nodes", &out)
-	require.Len(s.t, out.Nodes, numValidators)
-	for _, n := range out.Nodes {
-		if !n.Current {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(s.nodes(), func(n nodeStatus) bool { return !n.Current })
 }
 
 // setAndMeasure changes the list and returns how long it took until every
@@ -206,7 +229,35 @@ func scenarioService(n *testNet) {
 	}
 	requireDenied(tx, "service down, validators restarted")
 
+	// The service serves an empty list with a certificate that nodes must not
+	// accept. The validators are restarted, so that the first failure they log
+	// is about the certificate.
+	strangers, err := newCertAuthority()
+	n.require.NoError(err)
+	for _, c := range []struct {
+		ca          *certAuthority
+		ip, message string
+	}{
+		{strangers, "127.0.0.1", "certificate signed by unknown authority"},
+		{trustedCA, "10.1.2.3", "certificate is valid for 10.1.2.3, not 127.0.0.1"},
+	} {
+		n.service.stop()
+		n.require.NoError(c.ca.issue(n.service.dir, c.ip))
+		n.service.start()
+		n.service.set()
+		restart()
+		for k, i := range validators() {
+			n.requireDenylistLogged(i, 1)
+			n.require.NotEmpty(n.logLines(i, "denylist service unavailable", c.message), nodeName(i))
+			n.require.Nil(n.service.nodes()[k].LastSeen, "a token was sent to an untrusted server")
+			n.require.ErrorContains(n.submit(i, tx), deniedBy, nodeName(i))
+		}
+		n.logf("service: V1..V5 refuse the server and keep the list: %s", c.message)
+	}
+	n.service.stop()
+	n.require.NoError(trustedCA.issue(n.service.dir, "127.0.0.1"))
 	n.service.start()
+	n.service.set(n.denied.addr)
 	for _, i := range validators() {
 		n.eventually(nodeName(i)+" reconnects", func() bool { return len(n.logLines(i, "denylist service available again")) > 0 })
 	}

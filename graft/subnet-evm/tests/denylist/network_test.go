@@ -52,6 +52,8 @@ const (
 	// serviceEnv makes validators get the list from denylist-service, which is
 	// then expected in the build directory, instead of from their chain config.
 	serviceEnv = "DENYLIST_SERVICE"
+	// loadEnv adds the load scenario. Run it alone, because it uses many cores.
+	loadEnv = "DENYLIST_LOAD"
 
 	base    = "base"
 	patched = "patched"
@@ -101,6 +103,8 @@ type testNet struct {
 	logStart map[int]int64
 	pids     map[int]int
 	service  *service // nil if the list is in the chain config
+	// pluginLog is the log level of the chain set by configure.
+	pluginLog string
 
 	funder, denied, allowed, recipient account
 }
@@ -136,6 +140,7 @@ func newTestNet(t *testing.T, name, plugin string) *testNet {
 		log:       tests.NewLogger(name, logging.Warn),
 		nodes:     tmpnet.NewNodesOrPanic(numNodes),
 		logStart:  map[int]int64{},
+		pluginLog: "trace",
 		pids:      map[int]int{},
 		funder:    newAccount(t),
 		denied:    newAccount(t),
@@ -230,9 +235,13 @@ func (n *testNet) logf(format string, args ...any) {
 }
 
 func (n *testNet) runtime(plugin string) tmpnet.NodeRuntimeConfig {
+	pluginDir := filepath.Join(n.buildDir, plugin)
+	if plugin == patched && n.service != nil {
+		pluginDir = n.service.pluginDir()
+	}
 	return tmpnet.NodeRuntimeConfig{Process: &tmpnet.ProcessRuntimeConfig{
 		AvalancheGoPath: filepath.Join(n.buildDir, "avalanchego"),
-		PluginDir:       filepath.Join(n.buildDir, plugin),
+		PluginDir:       pluginDir,
 	}}
 }
 
@@ -240,7 +249,7 @@ func (n *testNet) runtime(plugin string) tmpnet.NodeRuntimeConfig {
 func (n *testNet) configure(i int, plugin string, denylist []common.Address) {
 	// The mempool logs a refused transaction only at trace level. The p2p gossip
 	// logger inside the plugin is fixed at info, so debug would show nothing.
-	cfg := map[string]any{"log-level": "trace"}
+	cfg := map[string]any{"log-level": n.pluginLog}
 	if i < numValidators {
 		cfg["feeRecipient"] = feeRecipient(i).Hex()
 	}

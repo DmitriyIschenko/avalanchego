@@ -4,8 +4,10 @@ graft_go_test(
     name = "denylist_test",
     srcs = [
         "denylist_test.go",
+        "load_test.go",
         "network_test.go",
         "service_test.go",
+        "tls_test.go",
     ],
     tags = ["manual"],  # keep
     deps = [
@@ -14,6 +16,7 @@ graft_go_test(
         "//graft/evm/rpc",
         "//graft/subnet-evm/ethclient",
         "//graft/subnet-evm/plugin/evm",
+        "//graft/subnet-evm/plugin/evm/customtypes",
         "//ids",
         "//tests",
         "//tests/fixture/tmpnet",

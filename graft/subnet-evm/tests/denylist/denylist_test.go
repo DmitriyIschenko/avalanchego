@@ -24,7 +24,17 @@ import (
 // fields are registered.
 func TestMain(m *testing.M) {
 	evm.RegisterAllLibEVMExtras()
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "denylist-ca")
+	if err == nil {
+		err = createTrustedCA(dir)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func TestSenderDenylistNetwork(t *testing.T) {
@@ -43,6 +53,9 @@ func TestSenderDenylistNetwork(t *testing.T) {
 	}
 	if os.Getenv(serviceEnv) != "" {
 		scenarios["service"] = scenarioService
+		if os.Getenv(loadEnv) != "" {
+			scenarios["load"] = scenarioLoad
+		}
 	}
 	for name, scenario := range scenarios {
 		t.Run(name, func(t *testing.T) {
