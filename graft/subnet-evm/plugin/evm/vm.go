@@ -55,6 +55,7 @@ import (
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/consensus/dummy"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/core"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/core/txpool"
+	"github.com/ava-labs/avalanchego/graft/subnet-evm/denylist"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/eth"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/eth/ethconfig"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/miner"
@@ -375,6 +376,15 @@ func (vm *VM) Initialize(
 	// If we re-enable txpool journaling, we should also add the saved local
 	// transactions to the p2p gossip on startup.
 	vm.ethConfig.TxPool.Journal = "" // disable journal
+
+	senders := denylist.New(vm.config.SenderDenylist)
+	if vm.config.SenderDenylistURL != "" {
+		senders.Follow(vm.config.SenderDenylistURL, vm.config.SenderDenylistTokenFile, filepath.Join(vm.ctx.ChainDataDir, "sender-denylist.json"))
+		go senders.Run(vm.shutdownChan)
+	}
+	vm.ethConfig.TxPool.SenderDenylist = senders
+	// Always logged, so that a misspelled config key shows up as count=0.
+	log.Info("sender denylist", "count", senders.Len(), "url", vm.config.SenderDenylistURL)
 
 	vm.ethConfig.AllowUnfinalizedQueries = vm.config.AllowUnfinalizedQueries
 	vm.ethConfig.AllowUnprotectedTxs = vm.config.AllowUnprotectedTxs

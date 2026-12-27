@@ -30,6 +30,7 @@ package legacypool
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"sort"
@@ -41,6 +42,7 @@ import (
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/commontype"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/core"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/core/txpool"
+	"github.com/ava-labs/avalanchego/graft/subnet-evm/denylist"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/params"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/plugin/evm/customheader"
 	"github.com/ava-labs/avalanchego/graft/subnet-evm/precompile/contracts/feemanager"
@@ -77,6 +79,9 @@ var (
 	// ErrTxPoolOverflow is returned if the transaction pool is full and can't accept
 	// another remote transaction.
 	ErrTxPoolOverflow = errors.New("txpool is full")
+
+	// ErrSenderDenied is returned if the sender is on this node's denylist.
+	ErrSenderDenied = errors.New("sender is denied by node policy")
 )
 
 var (
@@ -164,6 +169,8 @@ type Config struct {
 	GlobalQueue  uint64 // Maximum number of non-executable transaction slots for all accounts
 
 	Lifetime time.Duration // Maximum amount of time non-executable transaction are queued
+
+	SenderDenylist *denylist.List `toml:"-"` // Senders whose transactions are neither admitted nor offered to the miner
 }
 
 // DefaultConfig contains the default configurations for the transaction pool.
@@ -603,6 +610,11 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) map[common.Address]
 
 	pending := make(map[common.Address][]*txpool.LazyTransaction, len(pool.pending))
 	for addr, list := range pool.pending {
+		// Transactions admitted before their sender was denied. They must not
+		// count as pending either, or the block builder keeps retrying.
+		if pool.config.SenderDenylist.Contains(addr) {
+			continue
+		}
 		txs := list.Flatten()
 
 		// If the miner requests tip enforcement, cap the lists now
@@ -700,6 +712,15 @@ func (pool *LegacyPool) validateTxBasics(tx *types.Transaction, local bool) erro
 // validateTx checks whether a transaction is valid according to the consensus
 // rules and adheres to some heuristic limits of the local node (price and size).
 func (pool *LegacyPool) validateTx(tx *types.Transaction, local bool) error {
+	// Every admission path (RPC, gossip, reorg reinjection) goes through here.
+	from, err := types.Sender(pool.signer, tx)
+	if err != nil {
+		return txpool.ErrInvalidSender
+	}
+	if pool.config.SenderDenylist.Contains(from) {
+		return fmt.Errorf("%w: %s", ErrSenderDenied, from)
+	}
+
 	opts := &txpool.ValidationOptionsWithState{
 		State: pool.currentState,
 		Rules: pool.chainconfig.Rules(
