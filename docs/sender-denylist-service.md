@@ -68,7 +68,7 @@ Read access reveals only the addresses. Write access is the greater danger: it c
 
 1. **Network.** Put the service in a private network with the validators: a VPC or WireGuard. Open the node port in the firewall only to the validators' IPs. Expose neither port to the internet.
 2. **The admin port** listens on `127.0.0.1` without TLS. Reach it with `ssh -L 8081:127.0.0.1:8081 <server>`.
-3. **TLS on the node port.** Without it the token is sent in clear text, which is acceptable only inside WireGuard. A certificate from your own CA works: add the CA to the system trust store of the validators (`update-ca-certificates`). The node has no option to skip certificate verification.
+3. **TLS on the node port.** Without it the token is sent in clear text, which is acceptable only inside WireGuard. A certificate from your own CA works: add the CA to the system trust store of the validators (`update-ca-certificates`) and restart the node. Setting `SSL_CERT_FILE` for avalanchego has no effect, because it does not pass this variable to the plugin. The node has no option to skip certificate verification.
 4. **A separate token for each node.** A leaked token does not affect the others, and `/v1/nodes` can tell the nodes apart. The service stores only SHA-256 hashes of the tokens.
 5. **The token file on the node** is owned by the avalanchego user, mode `0400`. Deliver it the way you deliver staking keys (Ansible Vault, Vault, SOPS), not through git.
 
@@ -136,7 +136,8 @@ The setup is the same as before: five validators and two unpatched read-only nod
 | Run | Result |
 |---|---|
 | The 8 earlier scenarios, list from the service | 8 of 8 passed |
-| New `service` scenario | passed |
+| New `service` scenario, over HTTPS | passed |
+| New `load` scenario | passed |
 | The 8 earlier scenarios, list in the config (regression) | 8 of 8 passed |
 | Control: the `main` scenario with an empty service list | fails, as it must |
 
@@ -155,7 +156,23 @@ Overhead:
 - **Per poll with no change:** about 35 µs of CPU including the test server, with a 228-byte request and a 108-byte response, not counting TLS and TCP. For 11 nodes this is 2.2 requests per second.
 - **Service:** about 11 MB of memory.
 
-Not tested: TLS from the node itself (the service was checked with `curl`), a real network, load and the Bazel build.
+TLS from the node: the validators got the list over HTTPS with a certificate from a test CA. They refused a certificate from an unknown CA and one issued for another address, kept their list and sent no token. The test gives the CA to the plugin through a wrapper script, so the system trust store itself was not exercised.
+
+Load, on one machine with all seven nodes, 30 s per phase:
+
+| Phase | Mined tx/s | Plugin CPU per validator, % of one core |
+|---|---|---|
+| Empty list (two runs) | 476, 476 | 37.9, 38.7 |
+| 10,020 addresses (two runs) | 476, 476 | 37.0, 39.4 |
+| 10,020 addresses and a flood of denied transactions, about 500 per second over all validators | 476 | 41.9 |
+
+- Throughput was capped by the block gas limit of the test chain, so CPU is the figure to compare. The list length makes no measurable difference.
+- All 15,400 transactions of the flood were refused.
+- 20 active senders were denied while their transactions were in the mempools. This was in force after 3.4 s, and no block built later contains their transactions.
+- Their transactions stayed in the mempools of the validators. With nothing else to mine, no blocks were built and the plugins used 0.4% of a core.
+- Removing 10,020 addresses took 2 minutes: there is no batch removal, and the service rewrites its file on every `DELETE`. Adding them in one batch took 4–5 s.
+
+Not tested: a real network, load close to the production level and the Bazel build.
 
 To run the tests again, build `base`, `patched` and `avalanchego` as described in section 5 of the research report. Then, from `graft/subnet-evm`:
 
@@ -165,5 +182,7 @@ go build -o $B/denylist-service ./cmd/denylist-service
 DENYLIST_SERVICE=1 DENYLIST_BUILD_DIR=$B go test ./tests/denylist \
   -run TestSenderDenylistNetwork -count=1 -parallel 2 -timeout 40m -v
 ```
+
+Add `DENYLIST_LOAD=1` and `-run 'TestSenderDenylistNetwork/load$'` for the load scenario. Run it alone. It needs Linux.
 
 Without `DENYLIST_SERVICE` the list comes from the chain config and the `service` scenario is not run.
