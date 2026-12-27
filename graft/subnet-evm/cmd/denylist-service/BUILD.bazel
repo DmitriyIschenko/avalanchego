@@ -1,0 +1,27 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("//.bazel:defs.bzl", "graft_go_test")
+
+go_library(
+    name = "denylist-service_lib",
+    srcs = [
+        "main.go",
+        "server.go",
+        "store.go",
+    ],
+    importpath = "github.com/ava-labs/avalanchego/graft/subnet-evm/cmd/denylist-service",
+    visibility = ["//visibility:private"],
+    deps = ["@com_github_ava_labs_libevm//common"],
+)
+
+go_binary(
+    name = "denylist-service",
+    embed = [":denylist-service_lib"],
+    visibility = ["//visibility:public"],
+)
+
+graft_go_test(
+    name = "denylist-service_test",
+    srcs = ["server_test.go"],
+    embed = [":denylist-service_lib"],
+    deps = ["@com_github_stretchr_testify//require"],
+)
