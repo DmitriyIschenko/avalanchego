@@ -58,6 +58,7 @@ In the chain config of every validator:
 | admin | `POST /v1/addresses` `{"addresses":["0x…"],"comment":"…"}` | add a batch: all of it or nothing |
 | admin | `PUT /v1/addresses/{address}` `{"comment":"…"}` | add an address or change its comment |
 | admin | `DELETE /v1/addresses/{address}` | remove an address |
+| admin | `POST /v1/addresses/remove` `{"addresses":["0x…"]}` | remove a batch; the answer has the number removed and the addresses that were not in the list |
 | admin | `GET /v1/nodes` | when each node last polled and whether it applies the current list |
 
 Mixed-case addresses are checked against their EIP-55 checksum, so a typing error returns `400`. Changes are written to the service log with the administrator's name.
@@ -170,7 +171,7 @@ Load, on one machine with all seven nodes, 30 s per phase:
 - All 15,400 transactions of the flood were refused.
 - 20 active senders were denied while their transactions were in the mempools. This was in force after 3.4 s, and no block built later contains their transactions.
 - Their transactions stayed in the mempools of the validators. With nothing else to mine, no blocks were built and the plugins used 0.4% of a core.
-- Removing 10,020 addresses took 2 minutes: there is no batch removal, and the service rewrites its file on every `DELETE`. Adding them in one batch took 4–5 s.
+- 10,020 addresses were added in one batch in 4–5 s. Removing them in one batch (`POST /v1/addresses/remove`, measured in a later run of the same scenario) took 4.2 s, including the poll delay. With single `DELETE` requests it took 2 minutes, because every change rewrites the file.
 
 Not tested: a real network, load close to the production level and the Bazel build.
 

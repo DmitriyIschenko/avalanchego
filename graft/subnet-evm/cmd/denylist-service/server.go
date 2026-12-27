@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +54,7 @@ func (s *server) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/addresses", auth(s.adminTokens, s.listAddresses))
 	mux.HandleFunc("POST /v1/addresses", auth(s.adminTokens, s.addAddresses))
+	mux.HandleFunc("POST /v1/addresses/remove", auth(s.adminTokens, s.removeAddresses))
 	mux.HandleFunc("PUT /v1/addresses/{address}", auth(s.adminTokens, s.putAddress))
 	mux.HandleFunc("DELETE /v1/addresses/{address}", auth(s.adminTokens, s.deleteAddress))
 	mux.HandleFunc("GET /v1/nodes", auth(s.adminTokens, s.listNodes))
@@ -154,17 +157,13 @@ func (s *server) putAddress(w http.ResponseWriter, r *http.Request, admin string
 }
 
 func (s *server) put(w http.ResponseWriter, admin, comment string, raw ...string) {
-	addrs := make([]common.Address, len(raw))
-	for i, a := range raw {
-		addr, err := parseAddress(a)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		addrs[i] = addr
+	addrs, err := parseAddresses(raw)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	now := time.Now().UTC()
-	err := s.store.update(func(m map[common.Address]entry) {
+	err = s.store.update(func(m map[common.Address]entry) {
 		for _, addr := range addrs {
 			e, ok := m[addr]
 			if !ok {
@@ -202,6 +201,45 @@ func (s *server) deleteAddress(w http.ResponseWriter, r *http.Request, admin str
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// removeAddresses removes all the given addresses or, if one is malformed, none.
+// Addresses that are not in the list are reported and do not fail the request.
+func (s *server) removeAddresses(w http.ResponseWriter, r *http.Request, admin string) {
+	var req struct {
+		Addresses []string `json:"addresses"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if len(req.Addresses) == 0 {
+		http.Error(w, "no addresses", http.StatusBadRequest)
+		return
+	}
+	addrs, err := parseAddresses(req.Addresses)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// A repeated address must not be reported as missing after its removal.
+	slices.SortFunc(addrs, func(a, b common.Address) int { return bytes.Compare(a[:], b[:]) })
+	addrs = slices.Compact(addrs)
+	removed, notFound := []common.Address{}, []common.Address{}
+	err = s.store.update(func(m map[common.Address]entry) {
+		for _, addr := range addrs {
+			if _, ok := m[addr]; !ok {
+				notFound = append(notFound, addr)
+				continue
+			}
+			delete(m, addr)
+			removed = append(removed, addr)
+		}
+	})
+	if !s.saved(w, err) {
+		return
+	}
+	slog.Info("addresses removed", "admin", admin, "addresses", removed)
+	reply(w, map[string]any{"removed": len(removed), "notFound": notFound})
+}
+
 // listNodes shows which validators already apply the current list. A node is
 // reported as current from the first request it makes after applying it.
 func (s *server) listNodes(w http.ResponseWriter, _ *http.Request, _ string) {
@@ -229,6 +267,18 @@ func (*server) saved(w http.ResponseWriter, err error) bool {
 		http.Error(w, "cannot save the list", http.StatusInternalServerError)
 	}
 	return err == nil
+}
+
+func parseAddresses(raw []string) ([]common.Address, error) {
+	addrs := make([]common.Address, len(raw))
+	for i, a := range raw {
+		addr, err := parseAddress(a)
+		if err != nil {
+			return nil, err
+		}
+		addrs[i] = addr
+	}
+	return addrs, nil
 }
 
 // parseAddress also checks the EIP-55 checksum of mixed-case addresses, which

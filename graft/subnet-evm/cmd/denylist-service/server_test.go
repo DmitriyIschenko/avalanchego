@@ -122,8 +122,31 @@ func TestCRUD(t *testing.T) {
 	require.Equal(empty, version)
 }
 
+func TestBatchRemoval(t *testing.T) {
+	require := require.New(t)
+	f := newFixture(t)
+	const addrC, missing = "0x00000000000000000000000000000000000000cc", "0x00000000000000000000000000000000000000dd"
+	code, _ := f.admin(http.MethodPost, "/v1/addresses", `{"addresses":["`+addrA+`","`+addrB+`","`+addrC+`"]}`)
+	require.Equal(http.StatusNoContent, code)
+
+	code, body := f.admin(http.MethodPost, "/v1/addresses/remove",
+		`{"addresses":["`+addrA+`","`+missing+`","`+addrB+`","`+strings.ToLower(addrA)+`"]}`)
+	require.Equal(http.StatusOK, code)
+	require.JSONEq(`{"removed":2,"notFound":["`+missing+`"]}`, body)
+	_, body, version := f.poll("")
+	require.JSONEq(`{"addresses":["`+addrC+`"]}`, body)
+
+	// The removal survives a restart.
+	st, err := openStore(filepath.Join(f.dir, "list.json"), false)
+	require.NoError(err)
+	_, saved := st.served()
+	require.Equal(version, saved)
+}
+
 func TestInvalidInputChangesNothing(t *testing.T) {
 	f := newFixture(t)
+	code, _ := f.admin(http.MethodPut, "/v1/addresses/"+addrB, "")
+	require.Equal(t, http.StatusNoContent, code)
 	_, _, before := f.poll("")
 	for _, body := range []string{
 		`{"addresses":["` + addrB + `","0x12"]}`,
@@ -132,8 +155,10 @@ func TestInvalidInputChangesNothing(t *testing.T) {
 		`{"address":["` + addrB + `"]}`,
 		`nonsense`,
 	} {
-		code, _ := f.admin(http.MethodPost, "/v1/addresses", body)
-		require.Equal(t, http.StatusBadRequest, code, body)
+		for _, path := range []string{"/v1/addresses", "/v1/addresses/remove"} {
+			code, _ := f.admin(http.MethodPost, path, body)
+			require.Equal(t, http.StatusBadRequest, code, path+body)
+		}
 	}
 	_, _, after := f.poll("")
 	require.Equal(t, before, after)
@@ -150,6 +175,7 @@ func TestAuth(t *testing.T) {
 	for _, route := range [][2]string{
 		{http.MethodGet, "/v1/addresses"},
 		{http.MethodPost, "/v1/addresses"},
+		{http.MethodPost, "/v1/addresses/remove"},
 		{http.MethodPut, "/v1/addresses/" + addrA},
 		{http.MethodDelete, "/v1/addresses/" + addrA},
 		{http.MethodGet, "/v1/nodes"},

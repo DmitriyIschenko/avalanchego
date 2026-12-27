@@ -136,8 +136,8 @@ func (s *service) set(addrs ...common.Address) {
 		add := slices.Collect(maps.Keys(want))
 		s.admin(http.MethodPost, "/v1/addresses", map[string]any{"addresses": add}, nil)
 	}
-	for _, a := range extra {
-		s.admin(http.MethodDelete, "/v1/addresses/"+a.Hex(), nil, nil)
+	if len(extra) > 0 {
+		s.admin(http.MethodPost, "/v1/addresses/remove", map[string]any{"addresses": extra}, nil)
 	}
 }
 
